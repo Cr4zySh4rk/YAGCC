@@ -1,6 +1,6 @@
 // Backup and restore of the controller's settings as a JSON file (in the spirit of GP2040-CE's
 // "Data Backup and Restoration"): pick which sections to save or restore.
-import { FUNCS, PIN_NONE, NUM_DIGITAL_PINS, NUM_ATILT_SRC, BOARDS, MODES, NUM_IDLE, NUM_PRESS, NUM_STAR, NUM_WFX, NUM_MODE_ROWS, MAP_ROW, NUM_SRC, EXT_PIN_NAMES, devNameValid, NUM_XZONES, NUM_XLED_PINS, XZONE_MAX, MAX_CHAIN_LEDS, xledErrors, defaultXzones, applyLedLayout, ledLayout } from './protocol.js?v=dev';
+import { FUNCS, PIN_NONE, NUM_DIGITAL_PINS, NUM_ATILT_SRC, BOARDS, MODES, NUM_IDLE, NUM_PRESS, NUM_STAR, NUM_WFX, NUM_MODE_ROWS, MAP_ROW, NUM_SRC, EXT_PIN_NAMES, devNameValid, NUM_XZONES, NUM_XLED_PINS, XZONE_MAX, MAX_CHAIN_LEDS, xledErrors, defaultXzones, applyLedLayout, ledLayout, isFreeOrder } from './protocol.js?v=dev';
 import { t, localized } from './i18n.js?v=dev';
 
 export const BACKUP_FORMAT = 1;
@@ -57,8 +57,8 @@ const CHECK = localized(() => ({
   xinputOpts: (v) => Number.isInteger(v) && v >= 0 && v <= 7,
   ps2Pins: (v) => Array.isArray(v) && v.length === 5 && v.every(isPin), wiiSda: isPin, wiiScl: isPin,
   bootModes: (v) => Array.isArray(v) && v.length === 5 && v.every((m) => m === 255 || MODES.some((x) => x.id === m)),
-  ledMap: (v) => Array.isArray(v) && v.length === 5 && new Set(v).size === 5 && v.every((p) => Number.isInteger(p) && p >= 0 && p < 18),
-  ledMap2: (v) => Array.isArray(v) && v.length === 5 && v.every((p) => Number.isInteger(p) && p >= 0 && p < 18),
+  ledMap: (v) => Array.isArray(v) && v.length === 5 && new Set(v).size === 5 && v.every((p) => Number.isInteger(p) && p >= 0 && p < MAX_CHAIN_LEDS),
+  ledMap2: (v) => Array.isArray(v) && v.length === 5 && v.every((p) => Number.isInteger(p) && p >= 0 && p < MAX_CHAIN_LEDS),
   fretLeds: (v) => v === 1 || v === 2,
   strumLeds: (v) => Number.isInteger(v) && v >= 0 && v <= 8,
   strumMap: (v) => Array.isArray(v) && v.length === 8 && v.every(isByte),
@@ -174,6 +174,9 @@ export function applyBackup(cfg, parsed, chosen) {
       Object.assign(next, part);
       if (id === 'lights' && next.ext && !('strumChain' in (parsed.sections[id] || {}))) next.ext.strumChain = 0;   // a backup from before 0.57: its strum LEDs are on the main chain
     }
+  }
+  if (!isFreeOrder() && next.ledMap && [...next.ledMap, ...(next.ledMap2 || [])].some((p) => p >= 18)) {   // a backup from 0.58+ with the frets further down the chain: this firmware only takes them in the first 18 positions
+    const l = ledLayout(next); applyLedLayout(next, { frets: l.frets, strum: l.strum, strumFirst: false, per: l.per });
   }
   const used = new Map();
   const claim = (pin, who) => { if (pin === PIN_NONE) return true; if (used.has(pin)) return false; used.set(pin, who); return true; };

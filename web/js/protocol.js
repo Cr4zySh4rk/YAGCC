@@ -91,6 +91,13 @@ export function ledLayout(c) {
   const sx = n ? strumChainOf(c) : 0, onMain = sx ? 0 : n;
   return { frets, per, strum: n, strumMain: onMain, sx, strumFirst: !sx && firstStrum < firstFret, fretOrder, chain: (frets ? NUM_LEDS * per : 0) + onMain };
 }
+// chain positions of the fret and strum LEDs on the main chain, sorted (they are not always 0..n-1 since firmware 0.58)
+export function ledPositions(c) {
+  const l = ledLayout(c), out = [];
+  if (l.frets) for (let f = 0; f < NUM_LEDS; f++) { out.push(c.ledMap[f]); if (l.per === 2) out.push((c.ledMap2 || [])[f]); }
+  for (let k = 0; k < l.strumMain; k++) out.push(c.strumMap[k]);
+  return [...new Set(out)].sort((a, b) => a - b);
+}
 // chain the strum LEDs sit on: 0 = the main chain, 1..3 = extra chain (firmware 0.57+, ext byte 410); only while there are strum LEDs
 export const strumChainOf = (c) => ((c?.strumLeds || 0) > 0 ? Math.max(0, Math.min(3, c?.ext?.strumChain | 0)) : 0);
 // brightness ceiling for the layout, same as the firmware's led_max_brightness
@@ -137,6 +144,12 @@ export const XZONE_MAX = [15, 2, 2, 30];
 export const ZX_REVERSE = 1, ZX_STAR = 2;
 export const XLED_MIN_MINOR = 56;
 export const STRUM_CHAIN_MIN_MINOR = 57;   // strum LEDs on their own data pin (ext byte 410)
+export const ANY_ORDER_MIN_MINOR = 58;     // fret LEDs at any chain position (main config led_map / led_map2 up to MAX_CHAIN_LEDS)
+// firmware 0.58+ (set by the app from the connected guitar): the fret and strum LEDs are blocks like the zones, in any wiring order.
+// Older firmware refuses fret positions past 17, so there the frets stay at the front and the zones flow around them.
+let freeOrder = false;
+export const setFreeOrder = (on) => { freeOrder = !!on; };
+export const isFreeOrder = () => freeOrder;
 export const XZONE_NAMES = localized(() => ([t('lights.xled.zone.neck.name'), t('lights.xled.zone.star.name'), t('lights.xled.zone.plus.name'), t('lights.xled.zone.body.name')]));
 export const XZONE_DESCS = localized(() => ([t('lights.xled.zone.neck.desc'), t('lights.xled.zone.star.desc'), t('lights.xled.zone.plus.desc'), t('lights.xled.zone.body.desc')]));
 export const XEFFECTS = localized(() => ([
@@ -589,7 +602,7 @@ export function serializeConfig(c) {
   dv.setUint8(122, c.wiiSda ?? PIN_NONE); dv.setUint8(123, c.wiiScl ?? PIN_NONE);
   if (!v6) { dv.setUint32(124, crc32(new Uint8Array(buf, 0, 124)), true); return buf; }
   dv.setUint8(124, c.fretLeds === 2 ? 2 : 1);
-  (c.ledMap2 || [5, 6, 7, 8, 9]).forEach((p, i) => dv.setUint8(125 + i, Math.min(p, MAX_LEDS - 1)));
+  (c.ledMap2 || [5, 6, 7, 8, 9]).forEach((p, i) => dv.setUint8(125 + i, Math.min(p, MAX_CHAIN_LEDS - 1)));
   dv.setUint8(130, c.tiltInvert ? 1 : 0);
   if (!v7) { dv.setUint32(156, crc32(new Uint8Array(buf, 0, 156)), true); return buf; }
   serializeLedV2(dv, c);

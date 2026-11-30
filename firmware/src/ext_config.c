@@ -71,7 +71,7 @@ static bool xled_validate(const ext_config_t *e, const yacc_config_t *main) {
                 for (int i = 0; i < main->strum_leds && i < MAX_STRUM_LEDS; i++) if (strum_led_pos(main, i) == xz_pos(x, k)) return false;
         }
     }
-    if (main && main->strum_leds <= MAX_STRUM_LEDS) {                         // strum LED positions on the chain they are on (past MAX_LEDS on chain 0 they are simply not drawn)
+    if (main && main->strum_leds <= MAX_STRUM_LEDS) {                         // strum LED positions on the chain they are on (fret and strum LEDs may sit anywhere before MAX_CHAIN_LEDS since 0.58)
         for (int i = 0; i < main->strum_leds; i++)
             if (strum_led_pos(main, i) >= MAX_CHAIN_LEDS) return false;
     }

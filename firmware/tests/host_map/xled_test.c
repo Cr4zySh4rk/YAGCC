@@ -130,6 +130,26 @@ int main(void) {
     e = mk(); e.strum_chain = 1; e.xled_pin[0] = 11; m.strum_map[2] = 71; CHECK(ok(&e, &m));
     m.strum_map[2] = 72; CHECK(!ok(&e, &m));
     e.strum_chain = 0; m.strum_map[2] = 72; CHECK(!ok(&e, &m)); m.strum_map[2] = 17; CHECK(ok(&e, &m));
+    // 0.58: any wiring order. Neck first, then the frets, the strum LEDs, the body edge (neck 0..9, frets 10..14, strum 15..16, body 17..46)
+    e = mk(); m = main_cfg(); m.strum_leds = 2;
+    for (int f = 0; f < NUM_FRETS; f++) m.led_map[f] = (uint8_t)(10 + f);
+    m.strum_map[0] = 15; m.strum_map[1] = 16;
+    e.xzone[0].count = 10; e.xzone[0].start = 0; e.xzone[0].effect = ZE_SOLID;
+    e.xzone[3].count = 30; e.xzone[3].start = 17; e.xzone[3].effect = ZE_SOLID;
+    CHECK(ok(&e, &m));
+    e.xzone[3].start = 16; CHECK(!ok(&e, &m)); e.xzone[3].start = 17;                // body on the second strum LED
+    e.xzone[0].count = 11; CHECK(!ok(&e, &m)); e.xzone[0].count = 10;                // neck on the first fret LED
+    // frets past the old 18 LED limit, two per fret, reversed fret order (frets on 32..41)
+    m.fret_leds = 2;
+    for (int f = 0; f < NUM_FRETS; f++) { m.led_map[f] = (uint8_t)(40 - 2 * f); m.led_map2[f] = (uint8_t)(41 - 2 * f); }
+    m.strum_map[0] = 50; m.strum_map[1] = 51;
+    e.xzone[0].start = 22; e.xzone[0].count = 10; e.xzone[3].start = 52; e.xzone[3].count = 20;
+    CHECK(ok(&e, &m));
+    e.xzone[0].start = 24; CHECK(!ok(&e, &m));                                        // neck 24..33 runs into the fret LEDs at 32, 33
+    e.xzone[0].start = 22; e.xzone[3].start = 41; e.xzone[3].count = 9; CHECK(!ok(&e, &m));   // body 41..49 hits the last fret LED
+    e.xzone[3].start = 42; e.xzone[3].count = 8; CHECK(ok(&e, &m));
+    m.led_map2[0] = 71; CHECK(ok(&e, &m));   // (the position range of the fret LEDs is config_validate's job)
+    m.led_map2[0] = 41;
     // a zone on a chain the strum LEDs left in use by neither: unused pin bytes are ignored again
     e = mk(); e.xled_pin[0] = 5; e.xled_type[0] = 77; CHECK(ok(&e, &m));
     // xled_chain_used covers zones and the strum LEDs

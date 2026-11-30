@@ -1,11 +1,11 @@
 import { TILT_SW_FILTER_MAX, strumGuardMs, strumGuardByte, STRUM_GUARD_DEFAULT_MS, BT_SLEEP_CHOICES, btSleepByte, DEV_NAME_MAX, DEV_NAME_DEFAULT, devNameBadChars, checkDevName,
   FUNCS, FUNC_LABEL, PIN_NONE, NUM_DIGITAL_PINS, NUM_FRETS, MODES, MODE_NONE, BOARDS, modeName, modeBaseName,
-  DEBOUNCE_MODES, defaultConfig, whammyValue, isPressed, EFFECTS, RGB_PRESETS, FRET_DEFAULT_COLORS, NUM_LEDS, MAX_STRUM_LEDS, STRUM_ROLES, ledLayout, applyLedLayout, maxBrightness, ledOverdrive, LED_OVERDRIVE, effectZone,
+  DEBOUNCE_MODES, defaultConfig, whammyValue, isPressed, EFFECTS, RGB_PRESETS, FRET_DEFAULT_COLORS, NUM_LEDS, MAX_STRUM_LEDS, STRUM_ROLES, ledLayout, ledPositions, setFreeOrder, ANY_ORDER_MIN_MINOR, applyLedLayout, maxBrightness, ledOverdrive, LED_OVERDRIVE, effectZone,
   LED_TYPES, LED_ORDERS, KEY_SLOTS, KEYS, KEY_PRESETS,
   MAP_DEFAULT, MAP_NONE, XZONE_NAMES, XZONE_MAX, xzoneOn, ATILT_SOURCES, ACCEL2_MIN_MINOR, TILT_FUNC_MIN_MINOR, FUNC_STAR, ACCEL_TYPES, i2cPinsOk, tiltSourceRaw, tiltValue,
 } from './protocol.js?v=dev';
 import { YaccDevice, webusbSupported } from './usb.js?v=dev';
-import { createXled, applyXledCounts, fitStrumChain } from './xled.js?v=dev';
+import { createXled, applyXledCounts, fitStrumChain, relayoutLeds, moveBlock, orderListHtml } from './xled.js?v=dev';
 import { PinDetector, WhammyCalibrator } from './detect.js?v=dev';
 import { createGuitar } from './guitar.js?v=dev';
 import { renderHardware, renderCompat } from './pages.js?v=dev';
@@ -610,7 +610,7 @@ async function connect(device, { navigate = false } = {}) {
   try {
     let lastErr;
     for (let i = 0; i < 4; i++) {
-      try { state.info = await device.open(); lastErr = null; break; } catch (e) { lastErr = e; await sleep(400); try { await device.close(); } catch { /* */ } }
+      try { state.info = await device.open(); setFreeOrder(state.info.major > 0 || state.info.minor >= ANY_ORDER_MIN_MINOR); lastErr = null; break; } catch (e) { lastErr = e; await sleep(400); try { await device.close(); } catch { /* */ } }
     }
     if (lastErr) throw lastErr;
     state.cfg = await device.getConfig();
@@ -637,7 +637,7 @@ async function connect(device, { navigate = false } = {}) {
 }
 
 function onLost() {
-  state.dev = null; state.info = null; state.fwOutdated = false; syncSteps();
+  state.dev = null; state.info = null; setFreeOrder(false); state.fwOutdated = false; syncSteps();
   saved = null; dirty = false; saving = false; updateBar();
   $('#fwBanner').hidden = true;
   setTimeout(scanHid, 1500);
@@ -880,7 +880,7 @@ function renderStep() {
         next = `<button class="btn primary" id="lNext">${t('common.continue')}</button>`;
       } else if (f.sub === 'layout') {
         q = t('setup.rgb.where_are_leds');
-        body = ledLayoutControls(c, 'lay', true) + xledAsk(c);
+        body = ledLayoutControls(c, 'lay', true) + xledAsk(c) + xledOrderAsk(c);
         next = `<button class="btn primary" id="lNext" ${chain ? '' : 'disabled'}>${t('common.continue')}</button>`;
       } else if (f.sub === 'pins') {
         q = t('setup.rgb.which_pins_are_they_wired');
@@ -917,6 +917,7 @@ function renderStep() {
       if (f.sub === 'layout') {
         const relayout = () => { if (xledOk() && c.ext.xzones.some(xzoneOn)) applyXledCounts(c, c.ext.xzones.map((zn) => zn.count)); pushCfg(); renderRgb(); };   // the other LEDs follow a changed layout
         wireLedLayout(c, relayout); wireStrumPlacement(c, () => { pushCfg(); renderRgb(); }, card);
+        card.querySelectorAll('.xw-order [data-k="up"], .xw-order [data-k="down"]').forEach((b) => b.addEventListener('click', () => { moveBlock(c, +b.dataset.z, b.dataset.k === 'up' ? -1 : 1); pushCfg(); renderRgb(); }));
         card.querySelectorAll('[data-xw]').forEach((sel) => sel.addEventListener('change', () => { const n = c.ext.xzones.map((zn) => zn.count); n[+sel.dataset.xw] = +sel.value; applyXledCounts(c, n); c.rgbBrightness = Math.min(c.rgbBrightness, maxBrightness(c)); pushCfg(); renderRgb(); }));
       }
       if (f.sub === 'pins') {
@@ -950,8 +951,10 @@ function renderStep() {
       });
       return;
     }
-    stepCtx.chain = lay.chain;
-    stepCtx.idx = 0;
+    const P = ledPositions(c);   // chain positions of the fret / strum LEDs (not always 0..n-1 since firmware 0.58: other LEDs may come first)
+    stepCtx.chain = P.length;
+    stepCtx.P = P;
+    stepCtx.idx = 0;      // index into P
     stepCtx.assign = [-1, -1, -1, -1, -1];     // fret -> chain position
     stepCtx.assign2 = [-1, -1, -1, -1, -1];    // fret -> its second LED (two per fret)
     stepCtx.strumAssign = [];                  // chain positions of the strum LEDs, in the order found
@@ -960,7 +963,7 @@ function renderStep() {
     const finish = () => {
       // LEDs that were skipped take whatever positions are left, in order
       const taken = new Set([...stepCtx.assign.filter((p) => p >= 0), ...stepCtx.assign2.filter((p) => p >= 0), ...stepCtx.strumAssign]);
-      const left = [...Array(lay.chain).keys()].filter((p) => !taken.has(p));
+      const left = P.filter((p) => !taken.has(p));
       if (lay.frets) c.ledMap = stepCtx.assign.map((p) => (p >= 0 ? p : left.shift()));
       if (lay.frets && lay.per === 2) c.ledMap2 = stepCtx.assign2.map((p) => (p >= 0 ? p : left.shift()));
       if (!lay0.sx) for (let k = 0; k < MAX_STRUM_LEDS; k++) c.strumMap[k] = k < lay.strum ? (stepCtx.strumAssign[k] ?? left.shift()) : 200 + k;
@@ -974,19 +977,19 @@ function renderStep() {
       return k >= 0 ? `<b>${t('setup.ledmap.strum', { n: k + 1 })}</b>` : '<b>?</b>';
     };
     const draw = () => {
-      if (stepCtx.idx >= lay.chain) {
+      if (stepCtx.idx >= P.length) {
         finish();
         clearInterval(stepCtx.timer); stepCtx.timer = 0;
         state.dev?.ledTest(-1).catch(() => {});
-        card.innerHTML = `${head}<div class="result ok">${t('setup.ledmap.led_order', { list: [...Array(lay.chain).keys()].map(label).join(' → ') })}</div>
+        card.innerHTML = `${head}<div class="result ok">${t('setup.ledmap.led_order', { list: P.map(label).join(' → ') })}</div>
           ${nav(`<button class="btn quiet" id="mRedo">${t('setup.ledmap.redo')}</button><button class="btn primary" id="bSkip">${t('common.continue')}</button>`)}`;
         wireNav();
         $('#mRedo').addEventListener('click', () => renderStep());
         return;
       }
-      const dots = [...Array(lay.chain).keys()].map((i) => {
+      const dots = P.map((i, ix) => {
         const f = stepCtx.assign.indexOf(i) >= 0 ? stepCtx.assign.indexOf(i) : stepCtx.assign2.indexOf(i), sk = stepCtx.strumAssign.indexOf(i);
-        return `<i class="${i === stepCtx.idx ? 'lit' : f >= 0 || sk >= 0 ? 'done' : ''}" style="--c:${f >= 0 ? c.colors[f] : '#fff'}"></i>`;
+        return `<i class="${ix === stepCtx.idx ? 'lit' : f >= 0 || sk >= 0 ? 'done' : ''}" style="--c:${f >= 0 ? c.colors[f] : '#fff'}"></i>`;
       }).join('');
       const what = (lay.frets && lay.strum ? t('setup.ledmap.press_fret_above_or_strum')
         : lay.frets ? t('setup.ledmap.press_fret_above') : t('setup.ledmap.strum_once')) + (lay.frets && lay.per === 2 ? t('setup.ledmap.each_fret_has_two_leds') : '');
@@ -999,7 +1002,7 @@ function renderStep() {
       $('#mHelp').addEventListener('click', (e) => { e.preventDefault(); stepCtx.showHelp = !stepCtx.showHelp; draw(); });
       $('#mSkipLed').addEventListener('click', () => { stepCtx.idx++; stepCtx.base = null; draw(); sendTest(); });
     };
-    const sendTest = () => { if (stepCtx.idx < lay.chain) state.dev?.ledTest(stepCtx.idx).catch(() => {}); };
+    const sendTest = () => { if (stepCtx.idx < P.length) state.dev?.ledTest(P[stepCtx.idx]).catch(() => {}); };
     stepCtx.redraw = () => { draw(); sendTest(); };
     stepCtx.redraw();
     stepCtx.timer = setInterval(sendTest, 1000);
@@ -1529,15 +1532,15 @@ function tickStep(s) {
     const hit = (pin) => pin !== PIN_NONE && diff8(s.counts[pin], stepCtx.base[pin]) >= 1;
     const next = () => { stepCtx.idx++; stepCtx.base = s.counts.slice(); stepCtx.lockUntil = performance.now() + 500; stepCtx.redraw(); };
     if (lay.strum && stepCtx.strumAssign.length < lay.strum && (hit(state.cfg.pins[5]) || hit(state.cfg.pins[6]))) {
-      stepCtx.strumAssign.push(stepCtx.idx);    // a strum: this LED is the next strum LED
+      stepCtx.strumAssign.push(stepCtx.P[stepCtx.idx]);    // a strum: this LED is the next strum LED
       next();
       return;
     }
     if (!lay.frets) return;
     for (let f = 0; f < NUM_FRETS; f++) {
       if (!hit(state.cfg.pins[f])) continue;
-      if (stepCtx.assign[f] < 0) stepCtx.assign[f] = stepCtx.idx;
-      else if (lay.per === 2 && stepCtx.assign2[f] < 0) stepCtx.assign2[f] = stepCtx.idx;
+      if (stepCtx.assign[f] < 0) stepCtx.assign[f] = stepCtx.P[stepCtx.idx];
+      else if (lay.per === 2 && stepCtx.assign2[f] < 0) stepCtx.assign2[f] = stepCtx.P[stepCtx.idx];
       else continue;
       next();
       break;
@@ -2193,7 +2196,7 @@ function ledLayoutControls(c, pfx = 'lay', placement = false) {
     ${!l.frets && !l.strum ? `<p class="dim small">${t('lights.hw.choose_fret_leds_strum_leds')}</p>` : ''}`;
 }
 function wireLedLayout(c, changed, pfx = 'lay') {
-  const set = (patch) => { const l = ledLayout(c); applyLedLayout(c, { frets: l.frets, strum: l.strum, strumFirst: l.strumFirst, per: l.per, ...patch }); fitStrumChain(c); changed(); };
+  const set = (patch) => { relayoutLeds(c, patch); fitStrumChain(c); changed(); };   // (packs the blocks again in their current order on firmware 0.58+)
   $(`#${pfx}Frets`)?.addEventListener('change', (e) => set({ frets: e.target.checked }));
   $(`#${pfx}Strum`)?.addEventListener('change', (e) => set({ strum: +e.target.value }));
   $(`#${pfx}Order`)?.addEventListener('change', (e) => set({ strumFirst: e.target.value === '1' }));
@@ -2202,12 +2205,12 @@ function wireLedLayout(c, changed, pfx = 'lay') {
 // chain position -> what sits there
 function chainLabels(c) {
   const l = ledLayout(c);
-  return [...Array(l.chain).keys()].map((p) => {
+  return ledPositions(c).map((p) => {
     let f = l.frets ? c.ledMap.indexOf(p) : -1;
     if (f < 0 && l.frets && l.per === 2) f = (c.ledMap2 || []).indexOf(p);
-    if (f >= 0) return { fret: f, color: c.colors[f], name: funcName(f) };
+    if (f >= 0) return { pos: p, fret: f, color: c.colors[f], name: funcName(f) };
     const k = c.strumMap.slice(0, l.strumMain).indexOf(p);
-    return { strum: k, color: c.strumColor || '#ffffff', name: t('lights.hw.strum', { n: k + 1 }) };
+    return { pos: p, strum: k, color: c.strumColor || '#ffffff', name: t('lights.hw.strum', { n: k + 1 }) };
   });
 }
 
@@ -2283,6 +2286,13 @@ function xledAsk(c) {
     ${c.ext.xzones.map((zn, z) => `<div class="opt xw-row"><div><h3>${names[z]}</h3></div><select data-xw="${z}" aria-label="${names[z]}"><option value="0">${t('common.none')}</option>${[...Array(XZONE_MAX[z]).keys()].map((i) => `<option value="${i + 1}" ${zn.count === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>`).join('')}</div>`;
 }
 
+// Setup wizard: wiring order of the LEDs that share the main data pin (firmware 0.58+), only when other LEDs are on it besides the frets and strum LEDs
+function xledOrderAsk(c) {
+  if (!xledOk() || !fwAtLeast(ANY_ORDER_MIN_MINOR) || !c.ext.xzones.some((zn) => xzoneOn(zn) && zn.chain === 0)) return '';
+  const list = orderListHtml(c, 0);
+  return list ? `<div class="led-sub xw xw-order"><h3>${t('setup.rgb.order.title')}</h3>${list}</div>` : '';
+}
+
 // LED test chase: LED 1..n, 300 ms each, twice, then off. Cancellable; true when it ran to the end.
 let ledRun = 0, ledBusy = false;
 const ledWait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2290,7 +2300,7 @@ function stopLedTest() { if (!ledBusy) return; ledRun++; ledBusy = false; state.
 async function runLedTest() {
   const id = ++ledRun, l = ledLayout(state.cfg);
   // the main chain, then the strum LEDs when they have a data pin of their own (firmware 0.57)
-  const leds = [...Array(l.chain).keys()].map((i) => [i, 0]);
+  const leds = ledPositions(state.cfg).map((i) => [i, 0]);
   if (l.sx) leds.push(...state.cfg.strumMap.slice(0, l.strum).sort((a, b) => a - b).map((p) => [p, l.sx]));
   if (!leds.length) leds.push([0, 0]);
   ledBusy = true;
@@ -2373,7 +2383,7 @@ function buildLights() {
     document.querySelectorAll('[data-col]').forEach((i) => { i.value = c.colors[+i.dataset.col]; $(`[data-hex="${i.dataset.col}"]`).textContent = c.colors[+i.dataset.col].toUpperCase(); });
     for (const id of ['#rgbOpts', '#mapCard', '#strumCard']) $(id).classList.toggle('rgb-disabled', !c.rgbEnabled);
     $('#legacyCard').hidden = (c.cfgVersion ?? 0) >= 7;
-    $('#mapView').innerHTML = chainLabels(c).map((l, p) => `${p ? '<span class="arrow">→</span>' : ''}<div class="led" ${l.fret !== undefined ? `data-fret="${l.fret}"` : `data-strum="${l.strum}"`} style="--c:${l.color}"><b style="background:${l.color}"></b>LED ${p + 1}<br>${l.name}</div>`).join('')
+    $('#mapView').innerHTML = chainLabels(c).map((l, p) => `${p ? '<span class="arrow">→</span>' : ''}<div class="led" ${l.fret !== undefined ? `data-fret="${l.fret}"` : `data-strum="${l.strum}"`} style="--c:${l.color}"><b style="background:${l.color}"></b>LED ${l.pos + 1}<br>${l.name}</div>`).join('')
       || `<p class="dim">${t('lights.no_leds_set_up_choose')}</p>`;
     applyColors();
     syncStudio();

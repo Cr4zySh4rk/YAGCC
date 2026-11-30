@@ -41,7 +41,7 @@ bool config_validate(const yacc_config_t *c) {
     if (c->xinput_type > XI_ROCK_BAND || c->led_type >= NUM_LED_TYPES || c->led_order >= NUM_ORDERS) return false;
     if (c->led_clk_pin != PIN_NONE && c->led_clk_pin >= NUM_DIGITAL_PINS) return false;
     if (c->host_dp_pin != PIN_NONE && c->host_dp_pin + 1 >= NUM_DIGITAL_PINS) return false;
-    for (int i = 0; i < NUM_FRETS; i++) if (c->led_map[i] >= MAX_LEDS) return false;
+    for (int i = 0; i < NUM_FRETS; i++) if (c->led_map[i] >= MAX_CHAIN_LEDS) return false;   // 0.58: any position on the chain (neck zone first, frets behind ...)
     if (c->no_fret_leds > 1 || c->strum_leds > MAX_STRUM_LEDS) return false;
     for (int i = 0; i < c->strum_leds; i++) if (strum_led_pos(c, i) >= MAX_CHAIN_LEDS) return false;   // 0.57: up to MAX_CHAIN_LEDS when they sit on an extra chain (ext_validate narrows it for the main chain)
     for (int i = 0; i < NUM_ATILT; i++) {
@@ -59,7 +59,7 @@ bool config_validate(const yacc_config_t *c) {
     if ((c->rumble_pin != PIN_NONE && c->rumble_pin >= NUM_DIGITAL_PINS) || c->rumble_flags > 7 ||
         c->rumble_strength < 10 || c->rumble_strength > 100) return false;
     if (c->fret_leds < 1 || c->fret_leds > 2) return false;
-    for (int i = 0; i < NUM_FRETS; i++) if (c->led_map2[i] >= MAX_LEDS) return false;
+    for (int i = 0; i < NUM_FRETS; i++) if (c->led_map2[i] >= MAX_CHAIN_LEDS) return false;
     const led_zone_t *z = &c->zone_frets;
     for (int i = 0; i < 2; i++, z++)
         if (z->idle >= NUM_IDLE || z->idle_level > 100 || z->press >= NUM_PRESS || z->speed < 1 || z->speed > 10 ||

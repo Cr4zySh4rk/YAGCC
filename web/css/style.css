@@ -1275,3 +1275,5 @@ header.top.hl-probe.two-row .conn { max-width: 9em; }
 .xo-name { font-weight: 600; font-size: 14px; }
 .xo-btns { margin-left: auto; display: flex; gap: 6px; }
 .xo-hint { margin: 8px 0 0; }
+.xo-start { display: inline-flex; align-items: center; gap: 6px; }
+.xo-start input[type=number] { background-image: none; padding: 0 10px; width: 78px; min-width: 0; height: 32px; cursor: text; }

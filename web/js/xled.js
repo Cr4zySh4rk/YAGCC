@@ -2,28 +2,57 @@
 // Settings live in cfg.ext.xzones / cfg.ext.xledPins (see protocol.js). The card redraws on structural changes and only
 // updates labels while a slider or colour is dragged.
 import { LED_TYPES, LED_ORDERS, xchainApa, PIN_NONE, NUM_DIGITAL_PINS, NUM_XLED_PINS, NUM_XZONES, MAX_CHAIN_LEDS, XZONE_MAX, XZONE_NAMES, XZONE_DESCS, XEFFECTS, ZX_REVERSE, ZX_STAR,
-  rgbToHex, hexToRgb, emptyXzone, xzoneOn, xzoneLed, xledErrors, xledChains, xledAutoStart, mainChainUsers, xledTotal, maxBrightness, ledOverdrive, strumChainOf, applyLedLayout, ledLayout } from './protocol.js?v=dev';
+  rgbToHex, hexToRgb, emptyXzone, xzoneOn, xzoneLed, xledErrors, xledChains, xledAutoStart, mainChainUsers, xledTotal, maxBrightness, ledOverdrive, strumChainOf, applyLedLayout, ledLayout, isFreeOrder } from './protocol.js?v=dev';
 import { t } from './i18n.js?v=dev';
 
 const DEFAULT_COUNT = [4, 1, 1, 10];
-const SID = NUM_XZONES;   // id of the strum LEDs among the blocks that share a data pin (firmware 0.57: they may leave the main chain)
-const manual = new Set();   // zones whose start was typed by hand (Advanced): the packer leaves them where they are until Re-pack
-const zname = (id) => (id === SID ? t('common.strum_bar_leds') : XZONE_NAMES[id]);
+const SID = NUM_XZONES;       // id of the strum LEDs among the blocks that share a data pin (firmware 0.57: they may leave the main chain)
+const FID = NUM_XZONES + 1;   // id of the fret LEDs (firmware 0.58: a block like the others, anywhere on the main chain)
+const manual = new Set();   // blocks whose start was typed by hand (Advanced): the packer leaves them where they are until Re-pack
+const zname = (id) => (id === SID ? t('common.strum_bar_leds') : id === FID ? t('common.fret_leds') : XZONE_NAMES[id]);
 
-// ---- blocks on a chain: the zones, and the strum LEDs when they sit on an extra chain
-const blockChain = (c, id) => (id === SID ? strumChainOf(c) : c.ext.xzones[id].chain);
-const blockCount = (c, id) => (id === SID ? c.strumLeds || 0 : c.ext.xzones[id].count);
-const blockStart = (c, id) => (id === SID ? Math.min(...c.strumMap.slice(0, c.strumLeds)) : c.ext.xzones[id].start);
-const blockOn = (c, id) => (id === SID ? strumChainOf(c) > 0 : xzoneOn(c.ext.xzones[id]));
-// strum LEDs keep their order along the wire (their roles go with them); only the first position moves
+// ---- blocks on a chain: the zones, the strum LEDs, and (firmware 0.58+) the fret LEDs
+// Since 0.58 the fret and strum LEDs are movable blocks on the main chain too. Not when they are interleaved (a fret LED between strum LEDs, taught
+// by the LED order step): that wiring stays one fixed piece and the zones flow around it, as on older firmware.
+const fretPositions = (c) => { const l = ledLayout(c); return l.frets ? [...c.ledMap, ...(l.per === 2 ? c.ledMap2 || [] : [])] : []; };
+const strumPositions = (c) => c.strumMap.slice(0, c.strumLeds || 0);
+function interleaved(c) {
+  const f = fretPositions(c), s = strumPositions(c);
+  return !!f.length && !!s.length && strumChainOf(c) === 0 && Math.min(...f) <= Math.max(...s) && Math.min(...s) <= Math.max(...f);
+}
+let packMode = null;   // fixed for the length of a re-pack: moving the blocks one by one must not look like an interleaved wiring half way through
+const blocksOn = (c) => (packMode !== null ? packMode : isFreeOrder() && !interleaved(c));   // fret and strum LEDs are blocks of the main chain
+function packing(c, fn) {
+  const prev = packMode;
+  if (prev === null) packMode = isFreeOrder() && !interleaved(c);
+  try { return fn(); } finally { packMode = prev; }
+}
+const blockChain = (c, id) => (id === SID ? strumChainOf(c) : id === FID ? 0 : c.ext.xzones[id].chain);
+const blockPositions = (c, id) => (id === SID ? strumPositions(c) : id === FID ? fretPositions(c) : []);
+const blockCount = (c, id) => {
+  if (id !== SID && id !== FID) return c.ext.xzones[id].count;
+  const p = blockPositions(c, id);
+  return isFreeOrder() && p.length ? Math.max(...p) - Math.min(...p) + 1 : id === SID ? c.strumLeds || 0 : 0;
+};
+const blockStart = (c, id) => (id === SID || id === FID ? Math.min(...blockPositions(c, id)) : c.ext.xzones[id].start);
+const blockOn = (c, id) => (id === SID ? (c.strumLeds || 0) > 0 && (strumChainOf(c) > 0 || blocksOn(c)) : id === FID ? blocksOn(c) && !c.noFretLeds : xzoneOn(c.ext.xzones[id]));
+// the fret and strum LEDs keep their order along the wire (their roles and the fret arrangement go with them); only the first position moves
 function setBlockStart(c, id, p) {
-  if (id !== SID) { c.ext.xzones[id].start = p; return; }
+  if (id !== SID && id !== FID) { c.ext.xzones[id].start = p; return; }
+  if (id === FID) {
+    const d = p - blockStart(c, FID);
+    c.ledMap = c.ledMap.map((v) => v + d);
+    if (ledLayout(c).per === 2) c.ledMap2 = c.ledMap2.map((v) => v + d);
+    return;
+  }
   const n = c.strumLeds || 0;
+  if (isFreeOrder()) { const d = p - blockStart(c, SID); for (let k = 0; k < n; k++) c.strumMap[k] += d; return; }
   [...Array(n).keys()].sort((a, b) => c.strumMap[a] - c.strumMap[b]).forEach((k, j) => { c.strumMap[k] = p + j; });
 }
 const onChainOf = (c, ch) => {
   const ids = c.ext.xzones.map((zn, z) => z).filter((z) => xzoneOn(c.ext.xzones[z]) && c.ext.xzones[z].chain === ch);
-  if (ch > 0 && strumChainOf(c) === ch) ids.push(SID);
+  if (strumChainOf(c) === ch && (ch > 0 || (blocksOn(c) && (c.strumLeds || 0) > 0))) ids.push(SID);
+  if (ch === 0 && blockOn(c, FID)) ids.push(FID);
   return ids;
 };
 const byStartOf = (c, ch) => onChainOf(c, ch).sort((x, y) => blockStart(c, x) - blockStart(c, y) || x - y);
@@ -32,21 +61,51 @@ function gcPinsOf(c) {
   const e = c.ext;
   for (let i = 0; i < NUM_XLED_PINS; i++) if (!onChainOf(c, i + 1).length) { e.xledPins[i] = PIN_NONE; e.xledClk[i] = PIN_NONE; e.xledType[i] = 0; e.xledOrder[i] = 0; }
 }
-// pack the blocks of one chain back to back in their order (default: by current position), around the fret / strum LEDs and any manual zones
+// pack the blocks of one chain back to back in their order (default: by current position), around the manual blocks (and, before 0.58, the fixed fret / strum LEDs)
 function repackChain(c, ch, order = byStartOf(c, ch)) {
+  packing(c, () => repackChainNow(c, ch, order));
+}
+function repackChainNow(c, ch, order) {
   const occ = Array(MAX_CHAIN_LEDS).fill(false);
   const mark = (p, n) => { for (let k = 0; k < n; k++) if (p + k >= 0 && p + k < MAX_CHAIN_LEDS) occ[p + k] = true; };
-  if (ch === 0) mainChainUsers(c).forEach((u) => mark(u.pos, 1));
-  onChainOf(c, ch).filter((id) => id !== SID && manual.has(id)).forEach((id) => mark(blockStart(c, id), blockCount(c, id)));
+  if (ch === 0 && !blocksOn(c)) mainChainUsers(c).forEach((u) => mark(u.pos, 1));
+  onChainOf(c, ch).filter((id) => manual.has(id)).forEach((id) => mark(blockStart(c, id), blockCount(c, id)));
   let cur = 0;
   for (const id of order) {
-    if ((id !== SID && manual.has(id)) || !blockOn(c, id)) continue;
+    if (manual.has(id) || !blockOn(c, id) || blockChain(c, id) !== ch) continue;
     const n = blockCount(c, id);
     let p = cur;
     while (p + n <= MAX_CHAIN_LEDS && occ.slice(p, p + n).some(Boolean)) p++;
     if (p + n > MAX_CHAIN_LEDS) continue;   // does not fit: the error message says so
     setBlockStart(c, id, p); mark(p, n); cur = p + n;
   }
+}
+// move a block one place up (-1) or down (+1) in the order of its data pin; the chain is packed back to back again
+export function moveBlock(c, id, dir) {
+  const ch = blockChain(c, id), ord = byStartOf(c, ch), i = ord.indexOf(id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ord.length) return false;
+  [ord[i], ord[j]] = [ord[j], ord[i]];
+  manual.delete(id); manual.delete(ord[i]);
+  repackChain(c, ch, ord);
+  return true;
+}
+// The Lights page / Setup changed the LED layout (frets on / off, per fret, strum count, strum first ...). The fret and strum LEDs are rebuilt as
+// applyLedLayout does and then packed again in the order they were in on the main chain (the zones keep their place in that order).
+export function relayoutLeds(c, patch) {
+  const l = ledLayout(c), full = { frets: l.frets, strum: l.strum, strumFirst: l.strumFirst, per: l.per, ...patch };
+  if (!isFreeOrder() || !c.ext?.xzones) { applyLedLayout(c, full); return; }
+  const order = byStartOf(c, 0), hand = new Map([FID, SID].filter((id) => manual.has(id) && blockOn(c, id)).map((id) => [id, blockStart(c, id)]));
+  applyLedLayout(c, full);
+  if (interleaved(c)) return;
+  const ord = order.filter((id) => blockOn(c, id));
+  const nf = blockOn(c, FID), ns = blockOn(c, SID) && blockChain(c, SID) === 0;
+  if (nf && !ord.includes(FID)) ord.unshift(FID);
+  if (ns && !ord.includes(SID)) ord.splice(nf ? ord.indexOf(FID) + 1 : 0, 0, SID);
+  if (nf && ns && 'strumFirst' in patch) { ord.splice(ord.indexOf(SID), 1); ord.splice(patch.strumFirst ? ord.indexOf(FID) : ord.indexOf(FID) + 1, 0, SID); }
+  packing(c, () => {
+    for (const [id, p] of hand) if (blockOn(c, id)) setBlockStart(c, id, p); else manual.delete(id);
+    repackChain(c, 0, ord);
+  });
 }
 // the chain for a data pin choice: 'main' = 0, else the extra chain on that GPIO (it takes a free slot if the pin is new; 0 when there is none)
 function chainForPin(c, v) {
@@ -62,8 +121,9 @@ function setStrumChainPin(c, v) {
   e.strumChain = 0; gcPinsOf(c);   // leave the old chain (an extra pin nobody else uses is released)
   e.strumChain = chainForPin(c, v);
   gcPinsOf(c);
-  const l = ledLayout(c), nw = strumChainOf(c);
-  applyLedLayout(c, { frets: l.frets, strum: l.strum, strumFirst: false, per: l.per });   // frets close up behind / the strum LEDs go behind the frets again
+  const nw = strumChainOf(c);
+  manual.delete(SID);
+  relayoutLeds(c, { strumFirst: false });   // frets close up behind / the strum LEDs go behind the frets again
   if (nw) setBlockStart(c, SID, 200);   // last in line on their new chain, then packed
   if (old) repackChain(c, old);
   if (nw) repackChain(c, nw);
@@ -75,6 +135,28 @@ export function fitStrumChain(c) {
   gcPinsOf(c);
   const sx = strumChainOf(c);
   if (sx) repackChain(c, sx);
+}
+// order of the blocks that share one data pin, with up / down buttons. Firmware 0.58+: every block moves (fret LEDs, strum LEDs, zones);
+// before that the fret / strum LEDs are fixed blocks of the main chain and only the zones move around them.
+// opts.start: also the Advanced "start position" box and Re-pack button for the fret / strum LED blocks (the zones have them on their own card)
+export function orderListHtml(c, ch, opts = {}) {
+  const e = c.ext, zs = byStartOf(c, ch);
+  if (zs.length < 2 && !zs.some((z) => manual.has(z))) return '';
+  const items = zs.map((z) => ({ pos: blockStart(c, z), z }));
+  if (ch === 0 && !blocksOn(c)) {
+    const fr = mainChainUsers(c).filter((u) => u.kind === 'fret').map((u) => u.pos), st = mainChainUsers(c).filter((u) => u.kind === 'strum').map((u) => u.pos);
+    if (fr.length) items.push({ pos: Math.min(...fr), fixed: t('common.fret_leds'), from: Math.min(...fr), to: Math.max(...fr) });
+    if (st.length) items.push({ pos: Math.min(...st), fixed: t('common.strum_bar_leds'), from: Math.min(...st), to: Math.max(...st) });
+  }
+  items.sort((a, b) => a.pos - b.pos);
+  const li = items.map((it) => {
+    if (it.fixed) return `<li class="fixed"><span class="xo-name">${esc(it.fixed)}</span><span class="xz-where">${esc(t('lights.xled.where', { from: it.from + 1, to: it.to + 1 }))}</span></li>`;
+    const st = blockStart(c, it.z), i = zs.indexOf(it.z), nm = zname(it.z), own = it.z === FID || it.z === SID;
+    const adv = opts.start && own ? `<span class="xo-start adv ${manual.has(it.z) ? 'adv-keep' : ''}">${manual.has(it.z) ? `<button type="button" class="btn small" data-z="${it.z}" data-k="repack" title="${esc(t('lights.xled.repack_title'))}">${esc(t('lights.xled.repack'))}</button>` : ''}<input type="number" data-z="${it.z}" data-k="bstart" min="1" max="${MAX_CHAIN_LEDS}" step="1" value="${st + 1}" aria-label="${esc(t('lights.xled.position') + ': ' + nm)}"></span>` : '';
+    return `<li><span class="xo-name">${esc(nm)}</span><span class="xz-where">${esc(t('lights.xled.where', { from: st + 1, to: st + blockCount(c, it.z) }))}</span>${manual.has(it.z) ? `<span class="tag">${esc(t('lights.xled.manual'))}</span>` : ''}${adv}
+      <span class="xo-btns"><button type="button" class="btn small" data-z="${it.z}" data-k="up" aria-label="${esc(t('lights.xled.move_up', { zone: nm }))}" title="${esc(t('lights.xled.move_up', { zone: nm }))}" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" class="btn small" data-z="${it.z}" data-k="down" aria-label="${esc(t('lights.xled.move_down', { zone: nm }))}" title="${esc(t('lights.xled.move_down', { zone: nm }))}" ${i === zs.length - 1 ? 'disabled' : ''}>▼</button></span></li>`;
+  }).join('');
+  return `<p class="dim small xo-hint">${esc(t(blocksOn(c) && ch === 0 ? 'lights.xled.order_hint_any' : 'lights.xled.order_hint'))}</p><ol class="xorder">${li}</ol>`;
 }
 const ANIMATED = new Set([2, 3, 4, 6, 8]);   // effects that use the speed slider
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -115,14 +197,7 @@ export function createXled(ctx) {
     gcPins();
     repack(old); repack(zn.chain);
   }
-  function move(id, dir) {
-    const ch = blockChain(state.cfg, id), ord = byStart(ch), i = ord.indexOf(id), j = i + dir;
-    // swap with the neighbouring block (on the main chain the fret / strum blocks stay where they are)
-    if (j < 0 || j >= ord.length) return;
-    [ord[i], ord[j]] = [ord[j], ord[i]];
-    manual.delete(id); manual.delete(ord[i]);
-    repack(ch, ord);
-  }
+  const move = (id, dir) => moveBlock(state.cfg, id, dir);
 
   // ---- drawing
   // the data pin choices for a block (a zone, or SID = the strum LEDs): the main chain's pin or any free GPIO
@@ -190,28 +265,10 @@ export function createXled(ctx) {
     if (cell.kind === 'strum') return { name: t('lights.xled.cell_strum', { n: cell.idx + 1 }), color: STRUM_CELL };
     return { name: XZONE_NAMES[cell.idx], color: rgbToHex(...e.xzones[cell.idx].color) };
   }
-  // order of the zones that share one data pin: the fret / strum LEDs are fixed blocks, the zones move up / down
-  function orderHtml(ch) {
-    const c = state.cfg, e = ext(), zs = byStart(ch);
-    if (zs.length < 2 && !zs.some((z) => manual.has(z))) return '';
-    const items = zs.map((z) => ({ pos: blockStart(c, z), z }));
-    if (ch === 0) {
-      const fr = mainChainUsers(c).filter((u) => u.kind === 'fret').map((u) => u.pos), st = mainChainUsers(c).filter((u) => u.kind === 'strum').map((u) => u.pos);
-      if (fr.length) items.push({ pos: Math.min(...fr), fixed: t('common.fret_leds'), from: Math.min(...fr), to: Math.max(...fr) });
-      if (st.length) items.push({ pos: Math.min(...st), fixed: t('common.strum_bar_leds'), from: Math.min(...st), to: Math.max(...st) });
-    }
-    items.sort((a, b) => a.pos - b.pos);
-    const li = items.map((it) => {
-      if (it.fixed) return `<li class="fixed"><span class="xo-name">${esc(it.fixed)}</span><span class="xz-where">${esc(t('lights.xled.where', { from: it.from + 1, to: it.to + 1 }))}</span></li>`;
-      const st = blockStart(c, it.z), i = zs.indexOf(it.z), nm = zname(it.z);
-      return `<li><span class="xo-name">${esc(nm)}</span><span class="xz-where">${esc(t('lights.xled.where', { from: st + 1, to: st + blockCount(c, it.z) }))}</span>${manual.has(it.z) ? `<span class="tag">${esc(t('lights.xled.manual'))}</span>` : ''}
-        <span class="xo-btns"><button type="button" class="btn small" data-z="${it.z}" data-k="up" aria-label="${esc(t('lights.xled.move_up', { zone: nm }))}" title="${esc(t('lights.xled.move_up', { zone: nm }))}" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" class="btn small" data-z="${it.z}" data-k="down" aria-label="${esc(t('lights.xled.move_down', { zone: nm }))}" title="${esc(t('lights.xled.move_down', { zone: nm }))}" ${i === zs.length - 1 ? 'disabled' : ''}>▼</button></span></li>`;
-    }).join('');
-    return `<p class="dim small xo-hint">${esc(t('lights.xled.order_hint'))}</p><ol class="xorder">${li}</ol>`;
-  }
+  const orderHtml = (ch) => orderListHtml(state.cfg, ch, { start: true });
   function mapHtml() {
     const c = state.cfg, e = ext(), chains = xledChains(c);
-    const used = [0, 1, 2, 3].filter((ch) => onChain(ch).length);   // chain 0 only while a zone is on it (the strum LEDs are fixed there)
+    const used = [0, 1, 2, 3].filter((ch) => (ch === 0 ? onChain(0).some((id) => id < NUM_XZONES) : onChain(ch).length));   // chain 0 only while a zone is on it (the fret and strum LEDs alone have the Wiring order setting)
     if (!used.length) return '';
     const rows = used.map((ch) => {
       const cells = chains[ch];
@@ -297,7 +354,7 @@ export function createXled(ctx) {
     const mv = ev.target.closest('[data-k="up"],[data-k="down"]');
     if (mv) { move(+mv.dataset.z, mv.dataset.k === 'up' ? -1 : 1); body._html = ''; ctx.live(); return; }
     const rp = ev.target.closest('[data-k="repack"]');
-    if (rp) { manual.delete(+rp.dataset.z); repack(ext().xzones[+rp.dataset.z].chain); body._html = ''; ctx.live(); return; }
+    if (rp) { const id = +rp.dataset.z; manual.delete(id); repack(blockChain(state.cfg, id)); body._html = ''; ctx.live(); return; }
     const f = ev.target.closest('[data-k="find"]');
     if (f) find(+f.dataset.z);
   };
@@ -321,6 +378,11 @@ export function createXled(ctx) {
       body._html = ''; ctx.live(); return;
     }
     if (el.dataset.z === undefined) return;
+    if (el.dataset.k === 'bstart') {   // Advanced: start position of the fret / strum LEDs
+      const id = +el.dataset.z, n = blockCount(state.cfg, id);
+      setBlockStart(state.cfg, id, Math.max(0, Math.min(MAX_CHAIN_LEDS - n, (Math.round(+el.value) || 1) - 1))); manual.add(id);
+      body._html = ''; ctx.live(); return;
+    }
     const { z, k } = info(el), e = ext(), zn = e.xzones[z];
     if (k === 'on') setOn(z, el.checked);
     else if (k === 'count') { zn.count = Math.max(1, Math.min(XZONE_MAX[z], Math.round(+el.value) || 1)); repack(zn.chain); }
@@ -351,6 +413,18 @@ export function createXled(ctx) {
 export function applyXledCounts(c, counts) {
   const e = c.ext;
   if (!e?.xzones) return;
+  if (isFreeOrder()) {   // firmware 0.58+: keep the order the blocks are in (the wiring order step), new zones go last on the main chain
+    const orders = [0, 1, 2, 3].map((ch) => byStartOf(c, ch));
+    counts.forEach((n, z) => {
+      const zn = e.xzones[z], was = xzoneOn(zn);
+      if (!n) { zn.count = 0; zn.start = 0; zn.chain = 0; manual.delete(z); return; }
+      if (!was) { if (zn.effect === 0 && !zn.color.some(Boolean)) Object.assign(zn, emptyXzone(z), { count: 0 }); zn.chain = 0; zn.start = 1000; orders[0].push(z); }
+      zn.count = Math.min(XZONE_MAX[z], n);
+    });
+    gcPinsOf(c);
+    orders.forEach((ord, ch) => repackChain(c, ch, ord));
+    return;
+  }
   const chains = e.xzones.map((zn) => (xzoneOn(zn) ? zn.chain : 0));
   e.xzones.forEach((zn) => { zn.count = 0; zn.start = 0; zn.chain = 0; });
   counts.forEach((n, z) => {
